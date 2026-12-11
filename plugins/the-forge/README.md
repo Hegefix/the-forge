@@ -11,7 +11,7 @@ A workflow for running parallel Claude Code sessions. One lead session (the coor
 | [`merge-train`](skills/merge-train/SKILL.md) | Skill: approved MRs land in the default branch one at a time. A worker merges the default branch into each and reports `ready: <sha>`; the coordinator merges and says "next". Stacks, tests that break only when two MRs meet, "needs rebase". |
 | [`integration-build`](skills/integration-build/SKILL.md) | Skill: all open MRs in one local branch for a demo or a QA build, with a `conflicts.md` the merge train replays later. Never pushed. |
 | [`qa-handoff`](skills/qa-handoff/SKILL.md) | Skill: a "How to test" per ticket from its acceptance criteria (the MR's decisions win), shared-account limits, ticket moves, one build note. |
-| [`qa-run`](skills/qa-run/SKILL.md) | Skill for a tester on a Mac: tickets and a build tested on iOS simulators and Android emulators, a PASS / FAIL / BLOCKED table with evidence and a draft tracker comment per ticket (posted only on the tester's "post"), regression runs, a per-project config, Mac setup guide and small scripts. |
+| [`qa-run`](skills/qa-run/SKILL.md) | Skill for a tester on a Mac: tickets and a build tested on iOS simulators and Android emulators, a PASS / FAIL / BLOCKED table with evidence and a draft tracker comment per ticket (posted only on the tester's "post"), regression runs, a per-project config, Mac setup guide and small scripts. Testers: install qa-kit instead. |
 | [`review-loop`](skills/review-loop/SKILL.md) | Skill for our own MRs: triage reviewer threads, fix, reply with the commit, resolve only what we answered, ask again, split MRs between reviewers for a deadline. |
 | [`review-round`](skills/review-round/SKILL.md) | Skill for someone else's MR: a `research` worker returns a verdict and a ready comment; a rebase or squash is compared with the reviewed diff before a new round. |
 | [`browser-worker`](skills/browser-worker/SKILL.md) | Skill: browser work goes to one worker with the `browser` profile and a brief that names the sites and actions. The human signs in; no secrets, messages, purchases or deletions. |
@@ -28,7 +28,7 @@ A workflow for running parallel Claude Code sessions. One lead session (the coor
 
 ## Needs
 
-Install with `claude plugin install the-forge@hegefix`. macOS with Terminal, `tmux`, `git`, `jq` and Claude Code. The comms watcher and the scribe need `python3` 3.9+ and Claude Code's headless mode (`claude -p`; tested with 2.1.317); the comms watcher's git hosting to-dos, the janitor and MR watch need `glab` (GitLab); the e2e runner needs Maestro; the scribe needs notes it can write to. Workers use `ListAgents` and `SendMessage` to talk to the coordinator. A browser worker needs Claude in Chrome.
+Install with `claude plugin install the-forge@hegefix`. macOS with Terminal, `tmux`, `git`, `jq` and Claude Code. The inbox (bridge, waiter and timers) needs `python3` 3.9+, and so does the blocked-worker hook that every permission profile runs in each worker session (it does nothing when the inbox isn't copied). The comms watcher and the scribe need `python3` 3.9+ and Claude Code's headless mode (`claude -p`; tested with 2.1.317); the comms watcher's git hosting to-dos, the janitor, MR watch and the inbox's MR timers need `glab` (GitLab); the e2e runner needs Maestro; the scribe needs notes it can write to. Workers use `ListAgents` and `SendMessage` to talk to the coordinator. A browser worker needs Claude in Chrome.
 
 ## How to start
 

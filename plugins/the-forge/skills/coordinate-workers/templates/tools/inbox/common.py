@@ -16,6 +16,7 @@ STATE = os.path.join(INBOX, "state")
 EVENTS = os.path.join(INBOX, "events.jsonl")
 TIMERS = os.path.join(INBOX, "timers.json")
 HEARTBEAT = os.path.join(STATE, "heartbeat")
+FAILURES = os.path.join(STATE, "failures.json")  # {source: {"n": passes failed in a row, "err", "since"}}
 
 PRIORITIES = {"low": 0, "normal": 1, "high": 2}
 FIELDS = ("id", "ts", "source", "kind", "priority", "text", "link")
@@ -24,15 +25,21 @@ FIELDS = ("id", "ts", "source", "kind", "priority", "text", "link")
 # ---- files and locks ---------------------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def locked(name, blocking=True):
-    """Exclusive fcntl lock on state/<name>.lock. With blocking=False, yields False when someone else holds it."""
+def locked(name, blocking=True, wait=0):
+    """Exclusive fcntl lock on state/<name>.lock. With blocking=False, yields False when someone else holds it
+    (after trying again for `wait` seconds: a holder that only tests the lock lets go at once)."""
     os.makedirs(STATE, exist_ok=True)
     with open(os.path.join(STATE, name + ".lock"), "a+") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        except BlockingIOError:
-            yield False
-            return
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.05)
         try:
             f.seek(0); f.truncate(); f.write(f"{os.getpid()}\n"); f.flush()
             yield True
@@ -94,6 +101,11 @@ def read_events(offset=0):
         except ValueError:  # a line cut by a crash: skip it rather than stop every reader
             continue
         if isinstance(e, dict) and isinstance(e.get("seq"), int) and "source" in e and "id" in e:
+            if e.get("priority") not in PRIORITIES:
+                e["priority"] = "normal"  # a hand-edited or foreign line must not crash every reader
+            for k in FIELDS:
+                if not isinstance(e.get(k), str):
+                    e[k] = str(e.get(k) or "")
             events.append(e)  # anything else in the file is not an event: skip it too
     return events, offset + end
 
@@ -103,6 +115,9 @@ def post_events(events):
     reused). Safe with concurrent writers: everything happens under one lock. Returns the events added."""
     if not events:
         return []
+    for e in events:
+        if e.get("priority") not in PRIORITIES:
+            raise ValueError(f"priority must be one of {', '.join(PRIORITIES)}: {e.get('priority')!r}")
     with locked("events"):
         seen, seq = set(), 0
         for e in read_events()[0]:

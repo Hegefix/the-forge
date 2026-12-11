@@ -10,7 +10,7 @@ so related events arrive together, prints the unread events, moves the cursor pa
 Printed: one line per event at or above --show (default normal; never above --min), "time source priority text
 link", then a count of the lower ones it passed over. The cursor (state/cursor, "<seq> <byte offset>") is
 durable: an event posted while no waiter runs is printed by the next one. Exit 2: the bridge is not running (no
-heartbeat for 3 minutes), so nothing new would come; start it with start.sh (--status exits 2 for this too).
+heartbeat for 3 minutes, and still none 40 s later) and there is nothing unread to print; start it with start.sh (--status exits 2 for this too).
 Exit 3: another waiter is armed.
 """
 import argparse, os, sys, time
@@ -21,6 +21,7 @@ import common, timer
 
 CURSOR = os.path.join(common.STATE, "cursor")
 STALE = 180  # seconds without a bridge heartbeat
+RECHECK = float(os.environ.get("INBOX_RECHECK") or 40)  # one bridge interval (30 s) plus a margin
 POLL = float(os.environ.get("INBOX_POLL") or 5)  # seconds between looks at events.jsonl
 P = common.PRIORITIES
 
@@ -34,10 +35,22 @@ def read_cursor():
         return 0, 0
 
 
+def line_starts_at(off):
+    with open(common.EVENTS, "rb") as f:
+        f.seek(off - 1)
+        return f.read(1) == b"\n"
+
+
 def unread(seq, off):
-    """Events after `seq`, read from byte `off` (from the start if events.jsonl shrank). -> (events, end)."""
+    """Events after `seq`, read from byte `off`. -> (events, end). When events.jsonl was moved aside (it is
+    shorter than `off`, `off` is not where a line starts, or the first event after `off` is not newer than
+    `seq`), the numbers start again at 1: read it from the start and count every event as unread."""
     size = os.path.getsize(common.EVENTS) if os.path.exists(common.EVENTS) else 0
-    events, end = common.read_events(off if off <= size else 0)
+    if off > size or (off and not line_starts_at(off)):
+        return common.read_events(0)
+    events, end = common.read_events(off)
+    if events and events[0]["seq"] <= seq:
+        return common.read_events(0)
     return [e for e in events if e["seq"] > seq], end
 
 
@@ -80,13 +93,19 @@ def status():
     active = sum(t["status"] == "active" for t in timer.load()["timers"])
     with common.locked("wait", blocking=False) as free:
         armed = "no" if free else "yes"
-    print(f"unread: {counts} | bridge {bridge} | timers active {active} | waiter armed: {armed}")
+    failing = common.read_json(common.FAILURES, {})
+    broken = "".join(f" | FAILING {k} ({v['n']} passes: {v['err'][:80]})" for k, v in sorted(failing.items()))
+    print(f"unread: {counts} | bridge {bridge} | timers active {active} | waiter armed: {armed}{broken}")
     if age is None or age >= STALE:
         sys.exit(2)
 
 
 def bridge_down():
     age = bridge_age()
+    if age is not None and age >= STALE:
+        # a laptop sleep or a slow pass leaves an old heartbeat until the bridge's next pass: look again first
+        time.sleep(RECHECK)
+        age = bridge_age()
     if age is None or age >= STALE:
         why = "no heartbeat" if age is None else f"last heartbeat {age / 60:.0f} min ago"
         print(f"inbox: the bridge is not running or its passes fail ({why}); see "
@@ -117,22 +136,26 @@ def main():
     if a.peek:
         events, _ = unread(*read_cursor())
         return show(events, level, a.width) if events else print("no unread events")
-    with common.locked("wait", blocking=False) as ok:
+    with common.locked("wait", blocking=False, wait=2) as ok:  # --status holds the lock for a moment to test it
         if not ok:
             print("wait.py: another waiter is already armed (state/wait.lock)")
             sys.exit(3)
         while True:
-            if not a.no_bridge_check and bridge_down():
-                sys.exit(2)
             events, _ = unread(*read_cursor())
             if any(P[e["priority"]] >= P[a.min] for e in events):
-                break
+                break  # unread events come first: the hook and post.py need no bridge
+            if not a.no_bridge_check and bridge_down():
+                sys.exit(2)
             time.sleep(POLL)
         time.sleep(a.batch)
         seq, off = read_cursor()
         events, end = unread(seq, off)
         if events:  # `end` is where the last complete line read ends: exactly the events printed
             show(events, level, a.width)
+            try:
+                sys.stdout.flush()  # the cursor moves only once the text has left: a gone reader keeps the events unread
+            except OSError:
+                os._exit(1)  # BrokenPipeError: skip the flush at exit, which would fail again
             common.write_atomic(CURSOR, f"{events[-1]['seq']} {end}\n")
 
 

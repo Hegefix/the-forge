@@ -6,26 +6,40 @@ Reads the hook JSON on stdin and posts one HIGH inbox event (source "hook"):
   Notification / permission_prompt      a worker has waited ~6 s on a permission dialog (message, title)
 Any other shape is posted as a normal event with its JSON cut short. Field names: code.claude.com/docs/en/hooks.
 The text names the worker (its .worktrees/<repo>/<task>, else its tmux session, else the cwd's folder), the
-tool and a short, scrubbed summary of the input: no env values (KEY=…), nothing after password/token/secret,
+tool and a short, scrubbed summary of the input: no env values (KEY=…), nothing after password/token/secret (as words), -p secrets of sshpass/mysql,
 no long token-like strings. Dedupe id: session_id + tool_use_id (or the second it fired).
 The permission profiles register it (settings-snippet.json is the same block for any other settings file).
 Errors go to <inbox>/state/hook-errors.log, never to the session.
 """
-import json, os, re, subprocess, sys, time
+import hashlib, json, os, re, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import common
 
 SUMMARY_KEYS = ("command", "file_path", "notebook_path", "path", "url", "pattern", "query", "description")
-SECRET_WORD = re.compile(r"(?i)(password|passwd|token|secret|api[_-]?key|access[_-]?key|authorization|bearer|cookie).*",
-                         re.S)
+# a secret word used as a word (not inside a path like tools/token-meter or a file name): the rest of the line goes
+SECRET_WORD = re.compile(r"(?i)(?<![/.])(password|passwd|token|secret|api[_-]?key|access[_-]?key|authorization|bearer|cookie)"
+                         r"(?=$|[\s=:\"',;&]).*", re.S)
+
+
+def long_run(m):
+    """A run of 32+ base64-ish characters. With a "/" it is a path unless it mixes upper case, lower case and digits."""
+    run = m.group(0)
+    if "/" in run and not (re.search("[A-Z]", run) and re.search("[a-z]", run) and re.search("[0-9]", run)):
+        return run
+    return "…"
+
+
+
 SCRUB = [
     (re.compile(r"\b([A-Z][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|\S+)"), r"\1=…"),     # env-style KEY=value
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://…@"),                               # user:pass@ in URLs
     (re.compile(r"(^|\s)(-u|--user)([ =]?)[^\s:]+:\S+"), r"\1\2\3…"),             # curl -u user:pass
     (re.compile(r"\b(glpat-|gh[pousr]_|github_pat_|xox[abprs]-|sk-|AKIA)[A-Za-z0-9_\-]+"), r"\1…"),
     (re.compile(r"\beyJ[A-Za-z0-9_\-.]+"), "…"),                                   # JWTs
-    (re.compile(r"[A-Za-z0-9+_=]{32,}"), "…"),                                      # long token-like runs
+    (re.compile(r"(\bsshpass\s+-p\s*)\S+"), r"\1…"),                                 # sshpass -p secret
+    (re.compile(r"(\bmysql\w*\b[^|;&]*?\s-p)\S+"), r"\1…"),                          # mysql -psecret
+    (re.compile(r"[A-Za-z0-9+/_=]{32,}"), long_run),                                # long token-like runs
 ]
 
 
@@ -61,9 +75,16 @@ def summary(tool_input):
     return "keys: " + ", ".join(sorted(tool_input))[:120]
 
 
+def fallback_id(d, now):
+    """No tool_use_id in the payload: the second plus a hash of what was blocked, so two blocks in one second
+    stay two events."""
+    what = json.dumps([d.get("tool_name"), d.get("tool_input"), d.get("message")], sort_keys=True, default=str)
+    return f"{int(now)}-{hashlib.sha1(what.encode()).hexdigest()[:8]}"
+
+
 def event_for(d, now):
     who, sid, name = worker(d.get("cwd")), d.get("session_id", "?"), d.get("hook_event_name")
-    eid = f"{sid}:{d.get('tool_use_id') or int(now)}"
+    eid = f"{sid}:{d.get('tool_use_id') or fallback_id(d, now)}"
     if name == "PermissionDenied":
         text = f"{who}: auto mode blocked {d.get('tool_name', '?')}: {summary(d.get('tool_input'))}"
         if d.get("reason"):

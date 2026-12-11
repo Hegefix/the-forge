@@ -5,8 +5,8 @@
   python3 -I bridge.py --check      # print the sources from config.json and whether each exists yet
   python3 -I bridge.py --backfill   # on first sight of a source, read it from the start (tests)
 
-What it reads is in config.json next to it (or the file INBOX_CONFIG names); without that file, the defaults
-below, which are the kit's own helpers. Paths start at COORD_ROOT (see common.py). It reads config.json once,
+What it reads is in config.json next to it (or the file INBOX_CONFIG names, which only needs the keys it
+changes); a missing file is an error that names it. Paths start at COORD_ROOT (see common.py). It reads config.json once,
 at start: restart the bridge after an edit.
 
 It only reads the helpers' files; it never changes them. Its own read positions are in state/offsets.json and
@@ -15,33 +15,19 @@ drops the repeats. On first sight of a source it starts at the current end (noth
 that doesn't exist yet is read from its start once it appears. Each pass writes state/heartbeat ("<epoch>
 <pid>"); wait.py --status reads it.
 """
-import argparse, json, os, re, sys, time, traceback
+import argparse, hashlib, json, os, re, sys, time, traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common, timer
 
 OFFSETS = os.path.join(common.STATE, "offsets.json")
-CONFIG = os.environ.get("INBOX_CONFIG") or os.path.join(common.HERE, "config.json")
+DEFAULTS = os.path.join(common.HERE, "config.json")
+CONFIG = os.environ.get("INBOX_CONFIG") or DEFAULTS
 INTERVAL = 30
-
-DEFAULT_CONFIG = {
-    "sources": [
-        {"name": "mr-watch", "log": "tools/mr-watch/events.log", "rule": "mr"},
-        {"name": "janitor", "log": "tools/janitor/state/report.log", "rule": "janitor"},
-        {"name": "load-check", "log": "tools/load-check/events.log", "rule": "load"},
-        {"name": "token-meter", "log": "tools/token-meter/state/events.log", "rule": "tokens"},
-        {"name": "comms-watch", "dir": "tools/comms-watch/state/digests", "rule": "digest"},
-        {"name": "board-watch", "dir": "tools/board-watch/state/digests", "rule": "file", "priority": "high"},
-        {"name": "scribe", "dir": "tools/scribe/state/notices", "rule": "file", "priority": "normal"},
-    ],
-    "mr": {"repos": [], "bots": [],
-           "wake_on": ["-> merged", "-> closed", "-> failed", "approved: ", "conflict", "new note by "]},
-    "digest": {"wake_on_labels": ["human", "judgment"]},
-}
+FAIL_AFTER = 3  # passes in a row before a failing source is reported to the coordinator
 
 # ---- rules: one line or file -> (priority, text, link), or None to skip ------------------------------------
 
-URL = re.compile(r"https?://\S+")
 STAMP = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d ")
 
 
@@ -57,14 +43,17 @@ def mr_rule(line, cfg):
     else:
         line_cut = line
     high = ours and any(w in line_cut for w in cfg["wake_on"])
-    m = URL.search(line)
-    return ("high" if high else "low"), line, (m.group(0) if m else "")
+    return ("high" if high else "low"), line, ""  # no link: the only URL on the line would be one from a note
 
 
 def janitor_rule(line, cfg):
-    """KEEP / NO-MR lines wait for a decision -> normal. REMOVED, CLEANED, DRY … -> low."""
+    """KEEP / NO-MR lines wait for a decision -> normal, one event per day and text. REMOVED, CLEANED, DRY … -> low."""
     text = STAMP.sub("", line)
-    return ("normal" if text.startswith(("KEEP ", "NO-MR ")) else "low"), "janitor: " + text, ""
+    if text.startswith(("KEEP ", "NO-MR ")):
+        # janitor repeats the same line every pass: one event per day and text, not one per pass
+        day = line[:10] if STAMP.match(line) else time.strftime("%Y-%m-%d")
+        return "normal", "janitor: " + text, "", f"{day}:{hashlib.sha1(text.encode()).hexdigest()[:10]}"
+    return "low", "janitor: " + text, ""
 
 
 def load_rule(line, cfg):
@@ -105,24 +94,37 @@ LOG_RULES = {"mr": mr_rule, "janitor": janitor_rule, "load": load_rule, "tokens"
 DIR_RULES = {"digest": digest_rule, "file": file_rule}
 
 
-def load_config(path=None):
-    """config.json (or the defaults) -> a checked config. Raises ValueError with what's wrong."""
-    path = path or CONFIG
+def read_config(path):
     try:
         with open(path) as f:
-            cfg = json.load(f)
+            return json.load(f)
     except FileNotFoundError:
-        cfg = DEFAULT_CONFIG
+        raise ValueError(f"{path} is missing (copy the kit's config.json next to bridge.py, or set INBOX_CONFIG)")
     except ValueError as e:
         raise ValueError(f"{path} is not valid JSON: {e}")
-    cfg = {"sources": cfg.get("sources", DEFAULT_CONFIG["sources"]),
-           "mr": {**DEFAULT_CONFIG["mr"], **cfg.get("mr", {})},
-           "digest": {**DEFAULT_CONFIG["digest"], **cfg.get("digest", {})}}
+
+
+def load_config(path=None):
+    """The config file -> a checked config. What it leaves out (sources, mr, digest keys) comes from the kit's
+    own config.json next to this script, the one place the defaults live. Raises ValueError with what's wrong."""
+    path = path or CONFIG
+    base = read_config(DEFAULTS)
+    cfg = base if os.path.abspath(path) == os.path.abspath(DEFAULTS) else read_config(path)
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{path}: the top level must be an object")
+    for key, kind in (("sources", list), ("mr", dict), ("digest", dict)):
+        if key in cfg and not isinstance(cfg[key], kind):
+            raise ValueError(f"{path}: {key} must be {'a list' if kind is list else 'an object'}")
+    cfg = {"sources": cfg.get("sources", base["sources"]),
+           "mr": {**base["mr"], **cfg.get("mr", {})},
+           "digest": {**base["digest"], **cfg.get("digest", {})}}
     names = set()
     for s in cfg["sources"]:
+        if not isinstance(s, dict):
+            raise ValueError(f"source {s!r}: must be an object")
         name = s.get("name")
-        if not name or name in names or name in ("timer", "hook"):
-            raise ValueError(f"source {s}: needs a unique name (not timer or hook)")
+        if not name or name in names or name in ("timer", "hook", "bridge"):
+            raise ValueError(f"source {s}: needs a unique name (not timer, hook or bridge)")
         names.add(name)
         if ("log" in s) == ("dir" in s):
             raise ValueError(f"source {name}: give exactly one of log (a file read line by line) or dir")
@@ -131,11 +133,10 @@ def load_config(path=None):
             raise ValueError(f"source {name}: rule must be one of {', '.join(rules)} for a {'log' if 'log' in s else 'dir'}")
         if s.get("priority", "normal") not in common.PRIORITIES:
             raise ValueError(f"source {name}: priority must be one of {', '.join(common.PRIORITIES)}")
-    for key in ("repos", "bots", "wake_on"):
-        if not isinstance(cfg["mr"][key], list):
-            raise ValueError(f"mr.{key} must be a list")
-    if not isinstance(cfg["digest"]["wake_on_labels"], list):
-        raise ValueError("digest.wake_on_labels must be a list")
+    for key, items in [(f"mr.{k}", cfg["mr"][k]) for k in ("repos", "bots", "wake_on")] + \
+            [("digest.wake_on_labels", cfg["digest"]["wake_on_labels"])]:
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise ValueError(f"{key} must be a list of strings")
     return cfg
 
 
@@ -150,6 +151,21 @@ def where(src):
 
 # ---- readers -----------------------------------------------------------------------------------------------
 
+def last_line_start(path, size):
+    """Byte position where the last (maybe unfinished) line of the file starts: a half-written line at first
+    sight must be read whole later, not from its middle."""
+    n = min(size, 65536)
+    with open(path, "rb") as f:
+        f.seek(size - n)
+        cut = f.read(n).rfind(b"\n")
+    return size if cut < 0 and n < size else size - n + cut + 1  # no newline in a huge tail: keep `size`
+
+
+def head_hash(path, n):
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read(n)).hexdigest()
+
+
 def read_log(src, cfg, offsets, backfill):
     """New complete lines of an append-only log since the last read. offsets[name] keeps the byte position, the
     file's inode and a generation that goes up when the file is truncated or replaced, so a line that comes back
@@ -159,11 +175,20 @@ def read_log(src, cfg, offsets, backfill):
     size, ino = (st.st_size, st.st_ino) if st else (0, None)
     o = offsets.get(name)
     if not isinstance(o, dict):  # first sight: start at the end (a file that doesn't exist yet: at its start)
-        o = {"pos": 0 if backfill or st is None else size, "ino": ino, "gen": 0}
-    if size < o["pos"] or (o["ino"] is not None and ino is not None and ino != o["ino"]):
+        o = {"pos": 0 if backfill or st is None else last_line_start(path, size), "ino": ino, "gen": 0}
+    # a log truncated in place that grew past our position again keeps its size and inode: its first bytes differ
+    rewritten = st is not None and "fp" in o and head_hash(path, o["fplen"]) != o["fp"]
+    replaced = o["ino"] is not None and ino is not None and ino != o["ino"]
+    if replaced and not rewritten and size >= o["pos"] and "fp" in o and st is not None \
+            and head_hash(path, o["fplen"]) == o["fp"]:
+        replaced = False  # cp + mv, sed -i, an editor: the same lines under a new inode, nothing to replay
+    if size < o["pos"] or rewritten or replaced:
         o = {"pos": 0, "ino": ino, "gen": o["gen"] + 1}  # truncated or replaced: start over
     o["ino"] = ino if ino is not None else o["ino"]
     offsets[name] = o
+    if st is not None:  # what the first bytes look like now, to spot a rewrite next pass
+        o["fplen"] = min(size, 64)
+        o["fp"] = head_hash(path, o["fplen"])
     if size == o["pos"]:
         return []
     with open(path, "rb") as f:
@@ -173,9 +198,9 @@ def read_log(src, cfg, offsets, backfill):
     for raw in data.split(b"\n")[:-1]:  # the piece after the last newline is unfinished: next pass
         line = raw.decode("utf-8", "replace").rstrip("\r")
         r = rule(line, rc) if line.strip() else None
-        if r:
+        if r:  # a rule may give its own stable id as a 4th item
             events.append(common.make_event(name, src.get("kind", src["rule"]), r[0], r[1], r[2],
-                                            id=f"{o['gen']}:{common.line_id(pos, line)}"))
+                                            id=r[3] if len(r) > 3 else f"{o['gen']}:{common.line_id(pos, line)}"))
         pos += len(raw) + 1
     o["pos"] = pos
     return events
@@ -204,19 +229,62 @@ def read_dir(src, cfg, offsets, backfill):
     return events
 
 
+def track_failures(failed):
+    """Count the passes each source (or "timers") has failed in a row in state/failures.json. On the
+    FAIL_AFTER-th one, return one high event naming it and its error, so a feed that went silent reaches the
+    coordinator; wait.py --status lists the failing ones. A source that works again is dropped."""
+    fails = common.read_json(common.FAILURES, {})
+    fails = {k: v for k, v in fails.items() if k in failed}
+    events = []
+    for name, err in failed.items():
+        f = fails.setdefault(name, {"n": 0, "since": time.time_ns()})
+        f["n"] += 1
+        f["err"] = err
+        if f["n"] == FAIL_AFTER:  # once per run of failures: a new run has a new `since`
+            events.append(common.make_event(
+                "bridge", "source-failing", "high",
+                f"inbox: {name} failed {f['n']} passes in a row, so nothing from it arrives: {err} (see state/bridge.log)",
+                id=f"{name}:{f['since']}"))
+    common.write_atomic(common.FAILURES, json.dumps(fails, indent=1, sort_keys=True) + "\n")
+    return events
+
+
 def pass_once(cfg=None, backfill=False, now=None):
     cfg = cfg or load_config()
     offsets = common.read_json(OFFSETS, {})
-    events = []
+    events, failed = [], {}
     for src in cfg["sources"]:
         try:
             events += (read_log if "log" in src else read_dir)(src, cfg, offsets, backfill)
         except Exception as e:  # one broken source must not stop the others
             log(f"{src['name']}: {type(e).__name__}: {e}")
+            failed[src["name"]] = f"{type(e).__name__}: {e}"
     added = common.post_events(events)
     common.write_atomic(OFFSETS, json.dumps(offsets, indent=1, sort_keys=True) + "\n")
-    added += timer.run_due(now)
-    return added
+    try:
+        added += timer.run_due(now)
+    except Exception as e:  # e.g. a hand-edited timers.json that is not valid JSON: the heartbeat still counts
+        log(f"timers: {type(e).__name__}: {e}")
+        failed["timers"] = f"{type(e).__name__}: {e}"
+    return added + common.post_events(track_failures(failed))
+
+
+LOG_MAX, LOG_KEEP = 1_000_000, 200_000  # bytes: state/bridge.log is cut to its last LOG_KEEP when it passes LOG_MAX
+
+
+def trim_log(path=None):
+    """start.sh appends the bridge's output to state/bridge.log with `tee -a`; keep the last part when it grows
+    past LOG_MAX. Cut in place (same file), because tee keeps its handle on it."""
+    path = path or os.path.join(common.STATE, "bridge.log")
+    try:
+        if os.path.getsize(path) <= LOG_MAX:
+            return
+        with open(path, "r+b") as f:
+            f.seek(-LOG_KEEP, os.SEEK_END)
+            tail = f.read().partition(b"\n")[2]  # start at a line start
+            f.seek(0); f.write(tail); f.truncate()
+    except OSError:
+        pass
 
 
 def log(msg):
@@ -234,15 +302,17 @@ def main():
     except ValueError as e:
         sys.exit(f"bridge.py: {e}")
     if a.check:
-        print(f"config: {CONFIG if os.path.exists(CONFIG) else 'defaults (no ' + CONFIG + ')'}; paths from {common.ROOT}")
+        print(f"config: {CONFIG}; paths from {common.ROOT}")
         for s in cfg["sources"]:
             print(f"  {s['name']:<12} {s['rule']:<8} {'found' if os.path.exists(where(s)) else 'not there yet'}  {where(s)}")
         return
+    failed = False
     with common.locked("bridge", blocking=False) as ok:
         if not ok:
             sys.exit("bridge.py: another bridge is running (state/bridge.lock)")
         log(f"inbox bridge started, inbox {common.INBOX}, sources under {common.ROOT}")
         while True:
+            trim_log()
             try:
                 added = pass_once(cfg, a.backfill)
                 if added:
@@ -252,8 +322,9 @@ def main():
                 common.write_atomic(common.HEARTBEAT, f"{time.time():.0f} {os.getpid()}\n")
             except Exception:
                 log("pass failed:\n" + traceback.format_exc())
+                failed = True
             if a.once:
-                break
+                sys.exit(1 if failed else 0)
             time.sleep(INTERVAL)
 
 

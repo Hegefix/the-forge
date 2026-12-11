@@ -6,7 +6,7 @@ Only the coordinator reads this file. It sits next to the workspace `CLAUDE.md` 
 
 The helpers this workspace runs, copied from the kit's `templates/tools/` into `coordination/tools/`. Each one works alone; delete the lines you don't use. The skill says how to start, read and stop them.
 
-- **Inbox:** `coordination/tools/inbox/start.sh`, tmux `inbox`, a script. Keep exactly one `python3 -I coordination/tools/inbox/wait.py` armed in the background; `wait.py --status` at every status. Anything for later goes into `inbox/timer.py add`, never only into your context.
+- **Inbox:** `coordination/tools/inbox/start.sh`, tmux `inbox`, a script. Keep exactly one `python3 -I coordination/tools/inbox/wait.py` armed in the background; `wait.py --status` is part of the one status check (see the `coordinate-workers` skill). Anything for later goes into `inbox/timer.py add`, never only into your context.
 - **Comms watcher:** `coordination/tools/comms-watch/start-headless.sh`, tmux `comms-watch`, `watcher` profile. Sources, key conversations and schedule: its `config.json`. It runs only in the working hours below.
 - **MR watch:** `coordination/tools/mr-watch/start.sh`, tmux `mr-watch`, a script.
 - **Scribe, optional,** only with a knowledge base: `coordination/tools/scribe/start-headless.sh`, tmux `scribe`, `watcher` profile.
@@ -20,9 +20,9 @@ The helpers this workspace runs, copied from the kit's `templates/tools/` into `
 
 | Role | Model | How |
 |---|---|---|
-| Coordinator, planning and review agents, workers on feature code | the strongest model | the session default |
+| Coordinator, workers on feature code | the strongest model | the session default |
+| Reviewers (self-review lenses, `review-round`) and research workers | a smaller model (`sonnet`) | `launch-gated.sh --model sonnet …`; `model: "sonnet"` in an Agent call |
 | Mechanical workers: merges of the default branch, review-comment fixes, e2e re-runs, QA builds, evidence uploads | a smaller model (`sonnet`) | `launch-gated.sh --model sonnet …` |
-| Self-review lens subagents | a smaller model | `model: "sonnet"` in each Agent call |
 | Tracker clerk (batch of tracker reads and writes) | a small model (`haiku`) | `model: "haiku"` in the Agent call |
 | Scribe, comms watcher | a mid-size model | `model` in their `config.json` |
 | MR watch, load check, janitor, token meter | none | scripts |

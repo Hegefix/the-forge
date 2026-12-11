@@ -62,7 +62,8 @@ def http_ok(url, timeout=10):
 
 
 def glab_api(path):
-    out = subprocess.run(["glab", "api", path], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    host = os.environ.get("MR_WATCH_HOST")  # the same setting as mr-watch; default: glab's default host
+    out = subprocess.run(["glab", "api", *(["--hostname", host] if host else []), path], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     if out.returncode != 0:
         raise RuntimeError((out.stderr or out.stdout).strip()[:200])
     return json.loads(out.stdout)
@@ -199,6 +200,8 @@ def add(a, now=None):
         raise ValueError(f"{a.at!r} is in the past")
     if t["until"] and t["until"] <= now:
         raise ValueError(f"--until {a.until!r} is in the past (HH:MM means today)")
+    if t["until"] and t["next"] > t["until"]:
+        raise ValueError(f"the first run ({common.fmt_local(t['next'])}) is after --until {a.until!r}: it would never fire")
     with common.locked("timers"):
         data = load()
         data["timers"] = [x for x in data["timers"] if x["status"] == "active" or (x["ended"] or now) > now - KEEP_ENDED]

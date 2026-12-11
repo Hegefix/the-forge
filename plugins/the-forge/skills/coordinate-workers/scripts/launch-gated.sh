@@ -8,6 +8,8 @@
 #
 # A worker runs on a big model unless --model names sonnet or haiku. launch-worker.sh records the tier on the
 # worker's tmux session (`@forge_tier`); the live big-model workers are the sessions marked `big`.
+# When the gate runs, the worker's brief starts with "Budget at launch: <the gate line>" (a copy of the brief; the
+# original file is not changed), so the worker sees the real budget.
 # The gate fails closed: if the meter cannot give a verdict (budget.json not filled in), it stops.
 #
 # On a stop it prints `STOP: <reason>` and exits 3. Otherwise it runs launch-worker.sh with the same arguments.
@@ -44,5 +46,16 @@ if [[ "${BUDGET_OVERRIDE:-0}" != 1 ]]; then
     n=$(tmux list-sessions -F '#{@forge_tier}' 2>/dev/null | grep -c '^big$')
     ((n >= max)) && { echo "STOP: $n workers on a big model are running (max $max); wait for one to finish or use --model sonnet"; exit 3; }
   fi
+fi
+# Put the gate line on top of the brief the worker gets (a copy; the file stays as the coordinator wrote it).
+if [[ -n "${line:-}" ]]; then
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    if [[ "${args[i]}" == --brief && -s "${args[i + 1]:-}" ]]; then
+      copy=$(mktemp "${TMPDIR:-/tmp}/forge-brief.XXXXXX") || exit 3
+      { printf 'Budget at launch: %s\n\n' "$line"; cat "${args[i + 1]}"; } >"$copy"
+      args[i + 1]="$copy"
+    fi
+  done
+  set -- "${args[@]}"
 fi
 exec bash "$HERE/launch-worker.sh" "$@"

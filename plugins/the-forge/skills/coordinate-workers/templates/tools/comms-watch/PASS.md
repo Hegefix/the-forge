@@ -30,7 +30,7 @@ that source: retry it once, then report it in `sources`.
 
 **Threads, always.** A pass that skips threads is a failed pass. For a Slack chat server the first message
 lists the required steps for this pass with their exact arguments: a QUICK pass reads what changed, a FULL
-SWEEP (about every 45 minutes) also reads every conversation. Do every listed step. The shell checks your tool
+SWEEP (about every 2 hours) also reads every conversation. Do every listed step. The shell checks your tool
 calls against them; a pass that misses one counts as a failed chat read, and the next pass is a full sweep
 from the old start.
 
@@ -47,7 +47,7 @@ in that window that isn't the human's; the shell drops what it already sent.
 3. **Key conversations, every pass:** the channels with `limit: 10` and no `oldest` (open every thread whose
    latest reply is after `since`), and the DMs by user ID with the window. Search misses replies in group
    DMs; these direct reads don't.
-4. **Replies to the human:** the search for their own thread messages of the last 3 days, then every distinct
+4. **Replies to the human:** the search for their own thread messages of the last day on a quick pass and the last 3 days on a full sweep, then every distinct
    thread read with the window. A new reply there that isn't the human's is `human`.
 5. **Watched people:** the search for each one's messages. Label `human` when it asks something of the human
    or the team (a review, a fix, a decision), else `fyi`.

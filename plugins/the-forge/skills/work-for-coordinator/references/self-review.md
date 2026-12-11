@@ -9,10 +9,10 @@ It runs once per MR: before the first ready line, or before the first final repo
 | Risk | Lenses |
 |---|---|
 | 0–1 | none: skip it, and write "Self-review: skipped (Risk <n>)" |
-| 2–3 | adversarial |
-| 4–5 | adversarial, verification gap |
+| 2–4 | adversarial |
+| 5 | adversarial, verification gap |
 
-Every lens is a subagent turn that re-reads your diff, so the count follows the risk: at Risk 2–3 the adversarial lens tries bad inputs and odd states, and at Risk 4–5 the verification-gap lens adds the check that each new branch has a test that fails without it. Add the edge-case or ticket-fit lens on top only when the coordinator or the brief asks for it.
+Every lens is a subagent turn that re-reads your diff, so the count follows the risk: at Risk 2–4 the adversarial lens tries bad inputs and odd states, and at Risk 5 the verification-gap lens adds the check that each new branch has a test that fails without it. Add the edge-case or ticket-fit lens on top only when the coordinator or the brief asks for it.
 
 Use the Risk score your MR description will carry. If a finding shows the score is too low, raise it and add the lenses the new score calls for to the same pass, before the fix round. A raise that only shows in the re-check goes to the coordinator instead.
 
@@ -62,10 +62,10 @@ Severity doesn't choose the row: a real `low` in scope is a cheap fix, and a `hi
 ## Limits
 
 - **One fix round:** fix everything you accepted, run the fast checks, commit.
-- **One re-check:** run again only the lenses that had a fixed finding, with the shared prompt and the same checks, on the fix round's diff (`git diff <HEAD noted in step 2>..HEAD`). Its prompt lists the fixes, and the rejected and deferred findings with their reasons, marked "don't report again"; it asks only whether each fix holds and whether it broke anything in the changed hunks. Don't start another round from it: a `high` goes to the coordinator, and holds the ready line until it's decided; the rest go into the walkthrough as open points.
+- **One re-check, only after a fixed `high`:** if you fixed a `high` finding, run again only the lenses that had it, with the shared prompt and the same checks, on the fix round's diff (`git diff <HEAD noted in step 2>..HEAD`). Its prompt lists the fixes, and the rejected and deferred findings with their reasons, marked "don't report again"; it asks only whether each fix holds and whether it broke anything in the changed hunks. Don't start another round from it: a `high` goes to the coordinator, and holds the ready line until it's decided; the rest go into the walkthrough as open points. If you fixed no `high`, there is no re-check: say "Re-check: not needed (no high fixed)".
 
 ## Record
 
 One line in the walkthrough, in the MR description's Details block, and in your report to the coordinator. Leave out the parts that are zero:
 
-    Self-review (<lenses>): <n> findings, <f> fixed, <r> rejected (<reason>; <reason>), <d> deferred, <q> to the coordinator, <o> open. Re-check: fixes hold | <what broke>.
+    Self-review (<lenses>): <n> findings, <f> fixed, <r> rejected (<reason>; <reason>), <d> deferred, <q> to the coordinator, <o> open. Re-check: not needed (no high fixed) | fixes hold | <what broke>.

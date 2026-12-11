@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKSPACE = os.path.abspath(os.environ.get("WORKSPACE") or os.path.join(HERE, "..", "..", ".."))
 STATE = os.path.abspath(os.environ.get("STATE_DIR") or os.path.join(HERE, "state"))
 CONFIG = os.environ.get("COMMS_WATCH_CONFIG") or os.path.join(HERE, "config.json")
+QUICK_EFFORT = os.environ.get("PASS_QUICK_EFFORT") or "low"  # quick passes only; full sweeps keep the default effort
 PROFILE = os.path.join(WORKSPACE, "coordination", "permission-profiles", "watcher.json")
 CLAUDE = os.environ.get("CLAUDE_BIN") or "claude"
 ALERT_AFTER = 3  # failures in a row before a digest says so
@@ -240,8 +241,9 @@ def todos(state, since, per_page=100, max_pages=10):
     raise RuntimeError(f"more than {max_pages * per_page} {state} to-dos since {local(since)}")
 
 
-def run_claude(cfg, settings, system_file, user_text, trace):
+def run_claude(cfg, settings, system_file, user_text, trace, effort=None):
     cmd = [CLAUDE, "-p", "--model", cfg.get("model") or "sonnet", "--settings", settings,
+           *(["--effort", effort] if effort else []),
            "--permission-mode", "dontAsk", "--permission-prompts", "none",
            "--allowedTools", ",".join(allowed_tools(cfg)), "--tools", "ToolSearch",
            "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections",
@@ -425,7 +427,7 @@ def chat_lines(chat, win, until, full, sweep_from, carry, now):
         key.append(f'slack_read_channel(channel_id=<user id>, {window}) for {", ".join(key_dm)}')
     lines.append("3. " + ("; ".join(key) if key else "no key conversations") + ".")
     lines.append(f'4. slack_search_public_and_private(filters="from:<@{chat["user_id"]}> is:thread '
-                 f'after:{three_days}", channel_types="public_channel,private_channel,mpim", sort="timestamp", '
+                 f'after:{three_days if full else yesterday}", channel_types="public_channel,private_channel,mpim", sort="timestamp", '
                  'include_context=false, limit=20), paged with cursor; then slack_read_thread(channel_id=<id>, '
                  f'message_ts=<thread ts>, {window}, response_format="concise") for each distinct thread.')
     if people:
@@ -469,7 +471,7 @@ def run_pass(cfg):
         if os.path.exists(p("last-pass.jsonl")):
             shutil.copyfile(p("last-pass.jsonl"), p("failed-pass.jsonl"))
         if health["fail_streak"] == ALERT_AFTER:
-            write_digest(f"comms-watch: {ALERT_AFTER} passes failed in a row, nothing read since {local(since)} "
+            write_digest(f"URGENT comms-watch: {ALERT_AFTER} passes failed in a row, nothing read since {local(since)} "
                          f"(last: {reason}: {clean(detail, 200)}). Look at {p('errors.log')}.\n", now)
         write_atomic(p("health.json"), json.dumps(health, indent=1))
         print(f"comms-watch {stamp}: pass FAILED ({reason})")
@@ -512,7 +514,7 @@ def run_pass(cfg):
     # full_sweep_min (and after a failed chat read): also every conversation since the last sweep.
     last_full = datetime.fromisoformat(cursor["last_full"]) if cursor.get("last_full") else None
     full = slack and (last_full is None or "chat" in lagging
-                      or now - last_full >= timedelta(minutes=float(cfg.get("full_sweep_min") or 45)))
+                      or now - last_full >= timedelta(minutes=float(cfg.get("full_sweep_min") or 120)))
     carry = cursor.get("carry") or {}
     win = (src_since["chat"] if chat else since) - timedelta(minutes=float(cfg.get("lookback_min") or 10))
     sweep_from = min(win, last_full) if last_full else win
@@ -535,7 +537,7 @@ def run_pass(cfg):
 
     trace = p("last-pass.jsonl")
     try:
-        rc = run_claude(cfg, settings, system_file, user_text, trace)
+        rc = run_claude(cfg, settings, system_file, user_text, trace, None if full else QUICK_EFFORT)
     except OSError as e:
         return fail("start", f"{CLAUDE}: {e}")
     res, calls, sl, searches = read_trace(trace)
@@ -865,8 +867,8 @@ def self_check():
         assert run() == 1, "pass 5"
         assert "died at start" in open(p("errors.log")).read().splitlines()[-1], open(p("errors.log")).read()
         assert open(p("cursor.json")).read() == before and json.load(open(p("health.json")))["fail_streak"] == 3
-        assert any("3 passes failed in a row" in open(p(os.path.join("digests", x))).read()
-                   for x in os.listdir(p("digests"))), os.listdir(p("digests"))
+        assert any(open(p(os.path.join("digests", x))).read().startswith("URGENT comms-watch: 3 passes failed in a row")
+                   for x in os.listdir(p("digests"))), os.listdir(p("digests"))  # URGENT: the inbox wakes on it
     finally:
         os.environ.clear()
         os.environ.update(env)
